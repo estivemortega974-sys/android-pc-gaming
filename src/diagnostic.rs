@@ -1,0 +1,248 @@
+use serde::Deserialize;
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PcInfo {
+    pub os_caption: Option<String>,
+    pub os_version: Option<String>,
+    pub build: Option<u32>,
+    pub display_version: Option<String>,
+    pub edition: Option<String>,
+    pub arch: Option<String>,
+    pub cpu: Option<String>,
+    pub cores: Option<u32>,
+    pub logical_processors: Option<u32>,
+    pub ram_gb: Option<f64>,
+    pub gpu: Option<String>,
+    pub gpu_driver: Option<String>,
+    pub disk_free_gb: Option<f64>,
+    pub virtualization_firmware: Option<bool>,
+    pub hypervisor_present: Option<bool>,
+    pub whpx_feature: Option<String>,
+    pub vmp_feature: Option<String>,
+    pub hyperv_feature: Option<String>,
+    pub whv_dll: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Ok,
+    Warn,
+    Fail,
+    Unknown,
+}
+
+impl Status {
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::Ok => "LISTO",
+            Status::Warn => "REVISAR",
+            Status::Fail => "BLOQUEO",
+            Status::Unknown => "SIN DATO",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Check {
+    pub name: &'static str,
+    pub status: Status,
+    pub detail: String,
+}
+
+pub fn windows_support(build: u32) -> (Status, &'static str) {
+    match build {
+        22000..=u32::MAX => (Status::Ok, "Windows 11: dentro del objetivo soportado."),
+        19045..=21999 => (Status::Ok, "Windows 10 22H2: dentro del objetivo soportado."),
+        19041..=19044 => (
+            Status::Warn,
+            "Windows 10 anterior a 22H2: experimental; se recomienda actualizar a 22H2.",
+        ),
+        10240..=19040 => (
+            Status::Fail,
+            "Windows 10 demasiado antiguo para la base inicial; actualiza a 22H2 o Windows 11.",
+        ),
+        _ => (Status::Fail, "No es Windows 10/11 compatible con el objetivo."),
+    }
+}
+
+pub fn evaluate(info: &PcInfo) -> Vec<Check> {
+    let mut checks = Vec::new();
+
+    let (status, detail) = match info.build {
+        Some(build) => {
+            let (status, text) = windows_support(build);
+            (status, format!("Build {build}. {text}"))
+        }
+        None => (Status::Unknown, "No se pudo leer la compilación de Windows.".into()),
+    };
+    checks.push(Check { name: "Windows 10 en adelante", status, detail });
+
+    let arch = info.arch.clone().unwrap_or_default();
+    let arch_ok = arch.contains("64") || arch.eq_ignore_ascii_case("AMD64") || arch.eq_ignore_ascii_case("x86_64");
+    checks.push(Check {
+        name: "Arquitectura x64",
+        status: if arch.is_empty() { Status::Unknown } else if arch_ok { Status::Ok } else { Status::Fail },
+        detail: if arch.is_empty() { "No se pudo leer la arquitectura.".into() } else { arch },
+    });
+
+    let virt = info.virtualization_firmware.unwrap_or(false) || info.hypervisor_present.unwrap_or(false);
+    checks.push(Check {
+        name: "Virtualización CPU",
+        status: if virt { Status::Ok } else if info.virtualization_firmware.is_none() && info.hypervisor_present.is_none() { Status::Unknown } else { Status::Fail },
+        detail: if virt {
+            "Virtualización activa o hipervisor ya presente.".into()
+        } else {
+            "Activa Intel VT-x o AMD-V/SVM en BIOS/UEFI.".into()
+        },
+    });
+
+    let whpx = info.whpx_feature.clone().unwrap_or_default();
+    let whpx_on = whpx.eq_ignore_ascii_case("Enabled");
+    checks.push(Check {
+        name: "Windows Hypervisor Platform (WHPX)",
+        status: if whpx_on { Status::Ok } else if whpx.is_empty() { Status::Unknown } else { Status::Warn },
+        detail: if whpx_on {
+            "WHPX está activada.".into()
+        } else if whpx.is_empty() {
+            "No se pudo confirmar sin permisos; se verificará al instalar el motor.".into()
+        } else {
+            format!("Estado: {whpx}. Activa «Windows Hypervisor Platform» en Características de Windows y reinicia.")
+        },
+    });
+
+    let ram = info.ram_gb.unwrap_or(0.0);
+    checks.push(Check {
+        name: "Memoria RAM",
+        status: if ram >= 16.0 { Status::Ok } else if ram >= 8.0 { Status::Warn } else if ram > 0.0 { Status::Fail } else { Status::Unknown },
+        detail: if ram > 0.0 { format!("{ram:.1} GB. Mínimo 8 GB; recomendado 16 GB para gaming.") } else { "No se pudo leer la RAM.".into() },
+    });
+
+    let cores = info.cores.unwrap_or(0);
+    checks.push(Check {
+        name: "Procesador",
+        status: if cores >= 4 { Status::Ok } else if cores > 0 { Status::Warn } else { Status::Unknown },
+        detail: format!(
+            "{} · {} núcleos físicos",
+            info.cpu.clone().unwrap_or_else(|| "CPU no detectada".into()),
+            cores
+        ),
+    });
+
+    checks.push(Check {
+        name: "Tarjeta gráfica",
+        status: if info.gpu.is_some() { Status::Ok } else { Status::Unknown },
+        detail: match (&info.gpu, &info.gpu_driver) {
+            (Some(gpu), Some(driver)) => format!("{gpu} · controlador {driver}"),
+            (Some(gpu), None) => gpu.clone(),
+            _ => "No se pudo leer la GPU.".into(),
+        },
+    });
+
+    let disk = info.disk_free_gb.unwrap_or(0.0);
+    checks.push(Check {
+        name: "Espacio libre en C:",
+        status: if disk >= 40.0 { Status::Ok } else if disk >= 20.0 { Status::Warn } else if disk > 0.0 { Status::Fail } else { Status::Unknown },
+        detail: if disk > 0.0 { format!("{disk:.1} GB libres. Mínimo 20 GB; recomendado 40 GB.") } else { "No se pudo leer el disco.".into() },
+    });
+
+    checks
+}
+
+pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
+    let mut out = String::new();
+    out.push_str("Android PC Gaming v0.0.1 — Diagnóstico Windows 10+\n");
+    out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
+    out.push_str(&format!(
+        "Windows: {} {} {} ({})\n",
+        info.os_caption.clone().unwrap_or_else(|| "desconocido".into()),
+        info.display_version.clone().unwrap_or_default(),
+        info.build.map(|b| format!("build {b}")).unwrap_or_default(),
+        info.edition.clone().unwrap_or_else(|| "edición desconocida".into())
+    ));
+    out.push_str(&format!("CPU: {}\n", info.cpu.clone().unwrap_or_else(|| "desconocida".into())));
+    out.push_str(&format!("RAM: {:.1} GB\n", info.ram_gb.unwrap_or(0.0)));
+    out.push_str(&format!("GPU: {}\n", info.gpu.clone().unwrap_or_else(|| "desconocida".into())));
+    out.push_str(&format!("Disco libre C:: {:.1} GB\n\n", info.disk_free_gb.unwrap_or(0.0)));
+    for check in checks {
+        out.push_str(&format!("[{}] {} — {}\n", check.status.label(), check.name, check.detail));
+    }
+    out.push_str("\nSin telemetría. Este informe solo se guarda donde tú elijas.\n");
+    out
+}
+
+#[cfg(target_os = "windows")]
+pub fn collect_pc_info() -> Result<PcInfo, String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = r#"
+$ErrorActionPreference='SilentlyContinue'
+$os=Get-CimInstance Win32_OperatingSystem
+$cs=Get-CimInstance Win32_ComputerSystem
+$cpu=Get-CimInstance Win32_Processor | Select-Object -First 1
+$gpu=Get-CimInstance Win32_VideoController | Sort-Object AdapterRAM -Descending | Select-Object -First 1
+$disk=Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'"
+$reg=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+function FeatureState($name){ try { (Get-WindowsOptionalFeature -Online -FeatureName $name).State.ToString() } catch { $null } }
+[ordered]@{
+ os_caption=$os.Caption
+ os_version=$os.Version
+ build=[int]$reg.CurrentBuildNumber
+ display_version=$reg.DisplayVersion
+ edition=$reg.EditionID
+ arch=$os.OSArchitecture
+ cpu=$cpu.Name
+ cores=[int]$cpu.NumberOfCores
+ logical_processors=[int]$cpu.NumberOfLogicalProcessors
+ ram_gb=[math]::Round($cs.TotalPhysicalMemory/1GB,1)
+ gpu=$gpu.Name
+ gpu_driver=$gpu.DriverVersion
+ disk_free_gb=[math]::Round($disk.FreeSpace/1GB,1)
+ virtualization_firmware=[bool]$cpu.VirtualizationFirmwareEnabled
+ hypervisor_present=[bool]$cs.HypervisorPresent
+ whpx_feature=(FeatureState 'HypervisorPlatform')
+ vmp_feature=(FeatureState 'VirtualMachinePlatform')
+ hyperv_feature=(FeatureState 'Microsoft-Hyper-V-All')
+ whv_dll=(Test-Path "$env:SystemRoot\System32\WinHvPlatform.dll")
+} | ConvertTo-Json -Compress
+"#;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("No se pudo ejecutar PowerShell: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "PowerShell devolvió un error: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|e| format!("Informe no válido: {e}"))
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn collect_pc_info() -> Result<PcInfo, String> {
+    Err("Este diagnóstico se ejecuta en Windows 10 o Windows 11.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_10_22h2_is_supported() {
+        assert_eq!(windows_support(19045).0, Status::Ok);
+    }
+
+    #[test]
+    fn windows_11_is_supported() {
+        assert_eq!(windows_support(22631).0, Status::Ok);
+    }
+
+    #[test]
+    fn old_windows_10_is_experimental_or_blocked() {
+        assert_eq!(windows_support(19043).0, Status::Warn);
+        assert_eq!(windows_support(18363).0, Status::Fail);
+    }
+}
