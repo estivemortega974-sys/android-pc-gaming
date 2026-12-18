@@ -235,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.0.5 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.0.6 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -381,10 +381,14 @@ pub fn test_engine() -> String {
     type CreateVp = unsafe extern "system" fn(Handle, u32, u32) -> i32;
     type DeleteVp = unsafe extern "system" fn(Handle, u32) -> i32;
     type DeletePartition = unsafe extern "system" fn(Handle) -> i32;
+    type MapGpa = unsafe extern "system" fn(Handle, *mut c_void, u64, u64, u32) -> i32;
+    type UnmapGpa = unsafe extern "system" fn(Handle, u64, u64) -> i32;
     extern "system" {
         fn LoadLibraryW(name: *const u16) -> Handle;
         fn GetProcAddress(module: Handle, name: *const c_char) -> *mut c_void;
         fn FreeLibrary(module: Handle) -> i32;
+        fn VirtualAlloc(address: *mut c_void, size: usize, kind: u32, protect: u32) -> *mut c_void;
+        fn VirtualFree(address: *mut c_void, size: usize, kind: u32) -> i32;
     }
     unsafe {
         let dll: Vec<u16> = "WinHvPlatform.dll\0".encode_utf16().collect();
@@ -408,6 +412,8 @@ pub fn test_engine() -> String {
         let create_vp: CreateVp = proc!(c"WHvCreateVirtualProcessor", CreateVp);
         let delete_vp: DeleteVp = proc!(c"WHvDeleteVirtualProcessor", DeleteVp);
         let delete_partition: DeletePartition = proc!(c"WHvDeletePartition", DeletePartition);
+        let map_gpa: MapGpa = proc!(c"WHvMapGpaRange", MapGpa);
+        let unmap_gpa: UnmapGpa = proc!(c"WHvUnmapGpaRange", UnmapGpa);
 
         let mut partition: Handle = std::ptr::null_mut();
         let hr = create_partition(&mut partition);
@@ -436,6 +442,26 @@ pub fn test_engine() -> String {
             FreeLibrary(module);
             return format!("WHPX rechazó arrancar la partición (error {hr:#010x}).");
         }
+        // Memoria invitada real: 256 MB reservados en el PC y mapeados
+        // como RAM física del invitado desde la dirección 0.
+        // MEM_COMMIT|MEM_RESERVE = 0x3000, PAGE_READWRITE = 0x04.
+        // WHvMapGpaRangeFlagRead|Write|Execute = 1|2|4 = 7.
+        const GUEST_RAM: usize = 256 * 1024 * 1024;
+        let guest_memory = VirtualAlloc(std::ptr::null_mut(), GUEST_RAM, 0x3000, 0x04);
+        if guest_memory.is_null() {
+            delete_partition(partition);
+            FreeLibrary(module);
+            return "No se pudieron reservar 256 MB para la memoria invitada.".into();
+        }
+        let hr = map_gpa(partition, guest_memory, 0, GUEST_RAM as u64, 7);
+        if hr != 0 {
+            VirtualFree(guest_memory, 0, 0x8000);
+            delete_partition(partition);
+            FreeLibrary(module);
+            return format!("WHPX rechazó mapear la memoria invitada (error {hr:#010x}).");
+        }
+        // Marca de vida en la primera página de la RAM invitada.
+        std::ptr::write_bytes(guest_memory as *mut u8, 0xA5, 4096);
         let mut created = 0;
         for index in 0..2u32 {
             if create_vp(partition, index, 0) == 0 {
@@ -445,10 +471,12 @@ pub fn test_engine() -> String {
         for index in 0..created {
             delete_vp(partition, index);
         }
+        unmap_gpa(partition, 0, GUEST_RAM as u64);
+        VirtualFree(guest_memory, 0, 0x8000);
         delete_partition(partition);
         FreeLibrary(module);
         if created == 2 {
-            "¡Motor vivo! WHPX creó una máquina virtual real con 2 vCPU en tu PC y la cerró limpio. Siguiente paso: darle memoria y arrancar el kernel de Android.".into()
+            "¡Motor con memoria! WHPX creó la máquina virtual con 2 vCPU y 256 MB de RAM invitada real en tu PC, y la cerró limpio. Siguiente paso: ejecutar el primer código invitado y luego el kernel de Android.".into()
         } else {
             format!("La partición arrancó, pero solo se crearon {created} de 2 vCPU.")
         }
