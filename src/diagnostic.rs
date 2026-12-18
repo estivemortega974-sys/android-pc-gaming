@@ -235,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.0.6 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.0.7 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -383,6 +383,9 @@ pub fn test_engine() -> String {
     type DeletePartition = unsafe extern "system" fn(Handle) -> i32;
     type MapGpa = unsafe extern "system" fn(Handle, *mut c_void, u64, u64, u32) -> i32;
     type UnmapGpa = unsafe extern "system" fn(Handle, u64, u64) -> i32;
+    type SetRegisters =
+        unsafe extern "system" fn(Handle, u32, *const u32, u32, *const u8) -> i32;
+    type RunVp = unsafe extern "system" fn(Handle, u32, *mut u8, u32) -> i32;
     extern "system" {
         fn LoadLibraryW(name: *const u16) -> Handle;
         fn GetProcAddress(module: Handle, name: *const c_char) -> *mut c_void;
@@ -414,6 +417,9 @@ pub fn test_engine() -> String {
         let delete_partition: DeletePartition = proc!(c"WHvDeletePartition", DeletePartition);
         let map_gpa: MapGpa = proc!(c"WHvMapGpaRange", MapGpa);
         let unmap_gpa: UnmapGpa = proc!(c"WHvUnmapGpaRange", UnmapGpa);
+        let set_registers: SetRegisters =
+            proc!(c"WHvSetVirtualProcessorRegisters", SetRegisters);
+        let run_vp: RunVp = proc!(c"WHvRunVirtualProcessor", RunVp);
 
         let mut partition: Handle = std::ptr::null_mut();
         let hr = create_partition(&mut partition);
@@ -460,12 +466,70 @@ pub fn test_engine() -> String {
             FreeLibrary(module);
             return format!("WHPX rechazó mapear la memoria invitada (error {hr:#010x}).");
         }
-        // Marca de vida en la primera página de la RAM invitada.
-        std::ptr::write_bytes(guest_memory as *mut u8, 0xA5, 4096);
+        // Primer código invitado, en modo real de 16 bits:
+        //   mov byte ptr [0x2000], 0x54   ; escribe 'T' en su RAM
+        //   hlt                           ; se detiene y sale al motor
+        let code: [u8; 6] = [0xC6, 0x06, 0x00, 0x20, 0x54, 0xF4];
+        std::ptr::copy_nonoverlapping(
+            code.as_ptr(),
+            (guest_memory as *mut u8).add(0x1000),
+            code.len(),
+        );
+        std::ptr::write((guest_memory as *mut u8).add(0x2000), 0);
         let mut created = 0;
         for index in 0..2u32 {
             if create_vp(partition, index, 0) == 0 {
                 created += 1;
+            }
+        }
+        let mut guest_result = String::new();
+        if created == 2 {
+            // Registros: Cr0, Cr3, Cr4, Efer, Cs, Ds, Ss, Rip, Rflags.
+            let names: [u32; 9] = [
+                0x1c, 0x1e, 0x1f, 0x2001, 0x13, 0x15, 0x14, 0x10, 0x11,
+            ];
+            let mut values = [[0u8; 16]; 9];
+            values[0][0..8].copy_from_slice(&0x20u64.to_ne_bytes()); // Cr0: modo real
+            // Segmento: base u64, límite u32, selector u16, atributos u16.
+            let segment = |attributes: u16| {
+                let mut value = [0u8; 16];
+                value[8..12].copy_from_slice(&0xFFFFu32.to_ne_bytes());
+                value[14..16].copy_from_slice(&attributes.to_ne_bytes());
+                value
+            };
+            values[4] = segment(0x009B); // Cs ejecutable/legible
+            values[5] = segment(0x0093); // Ds legible/escribible
+            values[6] = segment(0x0093); // Ss legible/escribible
+            values[7][0..8].copy_from_slice(&0x1000u64.to_ne_bytes()); // Rip
+            values[8][0..8].copy_from_slice(&0x2u64.to_ne_bytes()); // Rflags
+            let hr = set_registers(
+                partition,
+                0,
+                names.as_ptr(),
+                names.len() as u32,
+                values.as_ptr() as *const u8,
+            );
+            if hr != 0 {
+                guest_result = format!("WHPX rechazó el estado inicial de la vCPU (error {hr:#010x}).");
+            } else {
+                let mut exit_context = [0u8; 512];
+                let hr = run_vp(
+                    partition,
+                    0,
+                    exit_context.as_mut_ptr(),
+                    exit_context.len() as u32,
+                );
+                let reason = u32::from_ne_bytes(exit_context[0..4].try_into().unwrap());
+                let marker = std::ptr::read((guest_memory as *const u8).add(0x2000));
+                if hr == 0 && marker == 0x54 {
+                    guest_result = format!(
+                        "¡Primer código invitado ejecutado! La vCPU escribió la marca 'T' en su RAM y se detuvo con HLT (salida {reason})."
+                    );
+                } else {
+                    guest_result = format!(
+                        "La vCPU corrió pero no dejó la marca esperada (error {hr:#010x}, salida {reason}, marca {marker:#04x})."
+                    );
+                }
             }
         }
         for index in 0..created {
@@ -476,7 +540,7 @@ pub fn test_engine() -> String {
         delete_partition(partition);
         FreeLibrary(module);
         if created == 2 {
-            "¡Motor con memoria! WHPX creó la máquina virtual con 2 vCPU y 256 MB de RAM invitada real en tu PC, y la cerró limpio. Siguiente paso: ejecutar el primer código invitado y luego el kernel de Android.".into()
+            format!("¡Motor ejecutando! WHPX creó la máquina virtual con 2 vCPU y 256 MB de RAM invitada real en tu PC. {guest_result} Siguiente paso: arrancar un kernel Linux/Android de verdad.")
         } else {
             format!("La partición arrancó, pero solo se crearon {created} de 2 vCPU.")
         }
