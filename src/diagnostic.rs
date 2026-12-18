@@ -235,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.1.1 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.1.2 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -584,6 +584,10 @@ pub fn test_engine() -> String {
                 let mut last_reason = 0u32;
                 let mut run_error = 0i32;
                 let mut exits = 0u32;
+                let mut port_counts: std::collections::HashMap<u16, u32> =
+                    std::collections::HashMap::new();
+                let mut first_rip = 0u64;
+                let mut last_rip = 0u64;
                 // Vigilante: si el kernel se queda sin salir (esperando
                 // un temporizador que aún no emulamos), cancela la vCPU
                 // a los 20 segundos para que la app nunca se cuelgue.
@@ -618,7 +622,17 @@ pub fn test_engine() -> String {
                     }
                     let rip =
                         u64::from_ne_bytes(exit_context[32..40].try_into().unwrap());
-                    let instruction_length = (exit_context[10] & 0x0F) as u64;
+                    if first_rip == 0 {
+                        first_rip = rip;
+                    }
+                    last_rip = rip;
+                    let mut instruction_length = (exit_context[10] & 0x0F) as u64;
+                    if instruction_length == 0 && last_reason == 2 {
+                        instruction_length = exit_context[48] as u64;
+                    }
+                    if instruction_length == 0 {
+                        instruction_length = 1;
+                    }
                     let mut names = [0x10u32, 0x00];
                     let mut values = [[0u8; 16]; 2];
                     values[0][0..8]
@@ -631,6 +645,7 @@ pub fn test_engine() -> String {
                             u16::from_ne_bytes(exit_context[72..74].try_into().unwrap());
                         let rax =
                             u64::from_ne_bytes(exit_context[80..88].try_into().unwrap());
+                        *port_counts.entry(port).or_insert(0) += 1;
                         if access & 1 == 1 {
                             if port == 0x3F8 && serial.len() < 30_000 {
                                 serial.push((rax & 0xFF) as u8 as char);
@@ -660,6 +675,14 @@ pub fn test_engine() -> String {
                     }
                 }
                 done.store(true, std::sync::atomic::Ordering::SeqCst);
+                let mut ports: Vec<(u16, u32)> = port_counts.into_iter().collect();
+                ports.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+                let ports_text = ports
+                    .iter()
+                    .take(6)
+                    .map(|(port, count)| format!("0x{port:04X}×{count}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 let excerpt: String = serial
                     .chars()
                     .filter(|c| *c == '\n' || !c.is_control())
@@ -671,7 +694,7 @@ pub fn test_engine() -> String {
                     );
                 } else {
                     guest_result = format!(
-                        "El kernel aún no habló por la consola (error {run_error:#010x}, salidas {exits}, última {last_reason}). Capturado:\n{excerpt}"
+                        "El kernel aún no habló por la consola (error {run_error:#010x}, salidas {exits}, última {last_reason}, puertos {ports_text}, Rip {first_rip:#x}→{last_rip:#x}). Capturado:\n{excerpt}"
                     );
                 }
             }
