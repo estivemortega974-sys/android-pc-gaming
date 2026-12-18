@@ -235,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.0.4 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.0.5 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -366,6 +366,98 @@ fn probe_whpx() -> String {
 #[cfg(not(target_os = "windows"))]
 pub fn collect_pc_info() -> Result<PcInfo, String> {
     Err("Este diagnóstico se ejecuta en Windows 10 o Windows 11.".into())
+}
+
+/// Primera prueba del motor: crea una partición WHPX real con 2 vCPU,
+/// la arranca en el hipervisor y la borra. No ejecuta Android todavía;
+/// demuestra que el PC puede crear la máquina virtual del proyecto.
+#[cfg(target_os = "windows")]
+pub fn test_engine() -> String {
+    use std::ffi::{c_char, c_void};
+    type Handle = *mut c_void;
+    type CreatePartition = unsafe extern "system" fn(*mut Handle) -> i32;
+    type SetProperty = unsafe extern "system" fn(Handle, u32, *const c_void, u32) -> i32;
+    type SetupPartition = unsafe extern "system" fn(Handle) -> i32;
+    type CreateVp = unsafe extern "system" fn(Handle, u32, u32) -> i32;
+    type DeleteVp = unsafe extern "system" fn(Handle, u32) -> i32;
+    type DeletePartition = unsafe extern "system" fn(Handle) -> i32;
+    extern "system" {
+        fn LoadLibraryW(name: *const u16) -> Handle;
+        fn GetProcAddress(module: Handle, name: *const c_char) -> *mut c_void;
+        fn FreeLibrary(module: Handle) -> i32;
+    }
+    unsafe {
+        let dll: Vec<u16> = "WinHvPlatform.dll\0".encode_utf16().collect();
+        let module = LoadLibraryW(dll.as_ptr());
+        if module.is_null() {
+            return "Motor no disponible: WinHvPlatform.dll no cargó. Activa WHPX y reinicia.".into();
+        }
+        macro_rules! proc {
+            ($name:literal, $ty:ty) => {{
+                let p = GetProcAddress(module, $name.as_ptr());
+                if p.is_null() {
+                    FreeLibrary(module);
+                    return format!("Motor no disponible: falta {} en WHPX.", stringify!($name));
+                }
+                std::mem::transmute::<*mut c_void, $ty>(p)
+            }};
+        }
+        let create_partition: CreatePartition = proc!(c"WHvCreatePartition", CreatePartition);
+        let set_property: SetProperty = proc!(c"WHvSetPartitionProperty", SetProperty);
+        let setup_partition: SetupPartition = proc!(c"WHvSetupPartition", SetupPartition);
+        let create_vp: CreateVp = proc!(c"WHvCreateVirtualProcessor", CreateVp);
+        let delete_vp: DeleteVp = proc!(c"WHvDeleteVirtualProcessor", DeleteVp);
+        let delete_partition: DeletePartition = proc!(c"WHvDeletePartition", DeletePartition);
+
+        let mut partition: Handle = std::ptr::null_mut();
+        let hr = create_partition(&mut partition);
+        if hr != 0 || partition.is_null() {
+            FreeLibrary(module);
+            return format!("No se pudo crear la partición WHPX (error {hr:#010x}).");
+        }
+        // WHvPartitionPropertyCodeProcessorCount = 0x1fff; la unión
+        // WHV_PARTITION_PROPERTY ocupa 16 bytes.
+        let mut property = [0u8; 16];
+        property[0..4].copy_from_slice(&2u32.to_ne_bytes());
+        let hr = set_property(
+            partition,
+            0x0000_1fff,
+            property.as_ptr() as *const c_void,
+            16,
+        );
+        if hr != 0 {
+            delete_partition(partition);
+            FreeLibrary(module);
+            return format!("WHPX rechazó configurar 2 vCPU (error {hr:#010x}).");
+        }
+        let hr = setup_partition(partition);
+        if hr != 0 {
+            delete_partition(partition);
+            FreeLibrary(module);
+            return format!("WHPX rechazó arrancar la partición (error {hr:#010x}).");
+        }
+        let mut created = 0;
+        for index in 0..2u32 {
+            if create_vp(partition, index, 0) == 0 {
+                created += 1;
+            }
+        }
+        for index in 0..created {
+            delete_vp(partition, index);
+        }
+        delete_partition(partition);
+        FreeLibrary(module);
+        if created == 2 {
+            "¡Motor vivo! WHPX creó una máquina virtual real con 2 vCPU en tu PC y la cerró limpio. Siguiente paso: darle memoria y arrancar el kernel de Android.".into()
+        } else {
+            format!("La partición arrancó, pero solo se crearon {created} de 2 vCPU.")
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn test_engine() -> String {
+    "La prueba del motor se ejecuta en Windows 10 o Windows 11.".into()
 }
 
 #[cfg(test)]

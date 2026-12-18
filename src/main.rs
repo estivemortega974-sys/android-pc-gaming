@@ -2,7 +2,7 @@
 
 mod diagnostic;
 
-use diagnostic::{collect_pc_info, evaluate, report_text, Check, PcInfo, Status};
+use diagnostic::{collect_pc_info, evaluate, report_text, test_engine, Check, PcInfo, Status};
 use eframe::egui;
 use std::path::PathBuf;
 
@@ -93,7 +93,7 @@ impl eframe::App for App {
             ui.add_space(10.0);
             ui.heading("Android PC Gaming");
             ui.label("Android 17 como aplicación de Windows · desde Windows 10 en adelante");
-            ui.label("v0.0.4 · Base limpia · Diagnóstico del PC");
+            ui.label("v0.0.5 · Base limpia · Diagnóstico del PC");
             ui.add_space(8.0);
             ui.colored_label(
                 egui::Color32::from_rgb(255, 193, 7),
@@ -106,6 +106,9 @@ impl eframe::App for App {
                 }
                 if ui.button("Activar WHPX").clicked() {
                     self.enable_whpx();
+                }
+                if ui.button("Probar motor").clicked() {
+                    self.message = test_engine();
                 }
                 if ui.button("Guardar informe").clicked() {
                     self.export();
