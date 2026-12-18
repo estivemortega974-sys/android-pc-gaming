@@ -93,7 +93,7 @@ impl eframe::App for App {
             ui.add_space(10.0);
             ui.heading("Android PC Gaming");
             ui.label("Android 17 como aplicación de Windows · desde Windows 10 en adelante");
-            ui.label("v0.1.0 · Base limpia · Diagnóstico del PC");
+            ui.label("v0.1.1 · Base limpia · Diagnóstico del PC");
             ui.add_space(8.0);
             ui.colored_label(
                 egui::Color32::from_rgb(255, 193, 7),

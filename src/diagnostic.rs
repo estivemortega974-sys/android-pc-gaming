@@ -235,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.1.0 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.1.1 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -386,6 +386,7 @@ pub fn test_engine() -> String {
     type SetRegisters =
         unsafe extern "system" fn(Handle, u32, *const u32, u32, *const u8) -> i32;
     type RunVp = unsafe extern "system" fn(Handle, u32, *mut u8, u32) -> i32;
+    type CancelVp = unsafe extern "system" fn(Handle, u32) -> i32;
     extern "system" {
         fn LoadLibraryW(name: *const u16) -> Handle;
         fn GetProcAddress(module: Handle, name: *const c_char) -> *mut c_void;
@@ -420,6 +421,7 @@ pub fn test_engine() -> String {
         let set_registers: SetRegisters =
             proc!(c"WHvSetVirtualProcessorRegisters", SetRegisters);
         let run_vp: RunVp = proc!(c"WHvRunVirtualProcessor", RunVp);
+        let cancel_vp: CancelVp = proc!(c"WHvCancelRunVirtualProcessor", CancelVp);
 
         let mut partition: Handle = std::ptr::null_mut();
         let hr = create_partition(&mut partition);
@@ -514,7 +516,7 @@ pub fn test_engine() -> String {
             std::ptr::write_unaligned(guest.add(base + 8) as *mut u64, *size);
             write_u32(base + 16, *kind);
         }
-        let cmdline = b"console=ttyS0 earlyprintk=serial,0x3f8,115200 loglevel=7 panic=1 nokaslr noapic nolapic acpi=off pci=off\0";
+        let cmdline = b"console=ttyS0 earlyprintk=serial,0x3f8,115200 loglevel=7 panic=1 nokaslr noapic nolapic acpi=off pci=off lpj=2000000 tsc=reliable clocksource=jiffies no_timer_check\0";
         std::ptr::copy_nonoverlapping(cmdline.as_ptr(), guest.add(0x2_0000), cmdline.len());
         // Tablas de páginas identidad para los 256 MB: PML4 en
         // 0x10000, PDPT en 0x11000 y PD en 0x12000 con páginas de
@@ -582,7 +584,21 @@ pub fn test_engine() -> String {
                 let mut last_reason = 0u32;
                 let mut run_error = 0i32;
                 let mut exits = 0u32;
-                for _ in 0..400_000 {
+                // Vigilante: si el kernel se queda sin salir (esperando
+                // un temporizador que aún no emulamos), cancela la vCPU
+                // a los 20 segundos para que la app nunca se cuelgue.
+                let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                {
+                    let done = done.clone();
+                    let partition_addr = partition as usize;
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_secs(20));
+                        if !done.load(std::sync::atomic::Ordering::SeqCst) {
+                            cancel_vp(partition_addr as Handle, 0);
+                        }
+                    });
+                }
+                for _ in 0..100_000 {
                     let mut exit_context = [0u8; 512];
                     let hr = run_vp(
                         partition,
@@ -643,6 +659,7 @@ pub fn test_engine() -> String {
                         break;
                     }
                 }
+                done.store(true, std::sync::atomic::Ordering::SeqCst);
                 let excerpt: String = serial
                     .chars()
                     .filter(|c| *c == '\n' || !c.is_control())
