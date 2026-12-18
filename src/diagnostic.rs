@@ -235,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.1.5 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.1.6 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -617,7 +617,12 @@ pub fn test_engine() -> String {
                         }
                     });
                 }
+                let deadline =
+                    std::time::Instant::now() + std::time::Duration::from_secs(15);
                 for _ in 0..3_000_000 {
+                    if std::time::Instant::now() > deadline {
+                        break;
+                    }
                     let mut exit_context = [0u8; 512];
                     let hr = run_vp(
                         partition,
@@ -634,7 +639,7 @@ pub fn test_engine() -> String {
                         u32::from_ne_bytes(exit_context[0..4].try_into().unwrap());
                     if last_reason == 8 {
                         // HLT: el kernel espera una interrupción; no es el fin.
-                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        std::thread::sleep(std::time::Duration::from_millis(1));
                         continue;
                     }
                     let rip =
