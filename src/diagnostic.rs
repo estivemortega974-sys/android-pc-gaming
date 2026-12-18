@@ -235,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.1.3 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.1.4 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -473,6 +473,8 @@ pub fn test_engine() -> String {
         // entrada de 64 bits (+0x200) con RSI apuntando a boot_params,
         // según el protocolo de arranque x86 de Linux.
         const KERNEL: &[u8] = include_bytes!("../kernel/vmlinuz-lts");
+        const INITRD: &[u8] = include_bytes!("../kernel/initramfs.cpio.gz");
+        const INITRD_ADDR: usize = 0x600_0000;
         const KERNEL_ADDR: usize = 0x100_0000;
         const BOOT_PARAMS: usize = 0x7_0000;
         let setup_sects = if KERNEL[0x1F1] == 0 { 4 } else { KERNEL[0x1F1] } as usize;
@@ -503,6 +505,13 @@ pub fn test_engine() -> String {
         write_u32(BOOT_PARAMS + 0x214, KERNEL_ADDR as u32); // code32_start
         write_u16(BOOT_PARAMS + 0x1FA, 0xFFFF); // vid_mode normal
         write_u32(BOOT_PARAMS + 0x1E0, 261_120); // alt_mem_k (255 MB)
+        std::ptr::copy_nonoverlapping(
+            INITRD.as_ptr(),
+            (guest_memory as *mut u8).add(INITRD_ADDR),
+            INITRD.len(),
+        );
+        write_u32(BOOT_PARAMS + 0x218, INITRD_ADDR as u32); // ramdisk_image
+        write_u32(BOOT_PARAMS + 0x21C, INITRD.len() as u32); // ramdisk_size
         // Mapa e820: RAM baja, hueco reservado y RAM alta hasta 256 MB.
         write_u8(BOOT_PARAMS + 0x1E8, 3);
         let e820 = [
@@ -516,7 +525,7 @@ pub fn test_engine() -> String {
             std::ptr::write_unaligned(guest.add(base + 8) as *mut u64, *size);
             write_u32(base + 16, *kind);
         }
-        let cmdline = b"console=ttyS0 earlyprintk=serial,0x3f8,115200 loglevel=7 panic=1 nokaslr noapic nolapic acpi=off pci=off lpj=2000000 tsc=reliable clocksource=jiffies no_timer_check\0";
+        let cmdline = b"console=ttyS0 earlyprintk=serial,0x3f8,115200 loglevel=7 panic=1 nokaslr noapic nolapic acpi=off pci=off lpj=2000000 tsc=reliable clocksource=jiffies no_timer_check rdinit=/init\0";
         std::ptr::copy_nonoverlapping(cmdline.as_ptr(), guest.add(0x2_0000), cmdline.len());
         // Tablas de páginas identidad para los 256 MB: PML4 en
         // 0x10000, PDPT en 0x11000 y PD en 0x12000 con páginas de
@@ -714,7 +723,7 @@ pub fn test_engine() -> String {
                     {
                         break;
                     }
-                    if serial.contains("Kernel panic") || serial.len() >= 30_000 {
+                    if serial.contains("TURRON-INIT-OK") || serial.contains("Kernel panic") || serial.len() >= 30_000 {
                         break;
                     }
                 }
@@ -727,14 +736,15 @@ pub fn test_engine() -> String {
                     .map(|(port, count)| format!("0x{port:04X}×{count}"))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let excerpt: String = serial
+                let clean: Vec<char> = serial
                     .chars()
                     .filter(|c| *c == '\n' || !c.is_control())
-                    .take(900)
                     .collect();
-                if serial.contains("Linux version") {
+                let excerpt: String =
+                    clean[clean.len().saturating_sub(1400)..].iter().collect();
+                if serial.contains("TURRON-INIT-OK") {
                     guest_result = format!(
-                        "¡KERNEL LINUX ARRANCADO en tu PC! Salidas del motor: {exits}, última {last_reason}. Primeros mensajes del kernel por la consola serial:\n{excerpt}"
+                        "¡SISTEMA INVITADO VIVO en tu PC! Salidas del motor: {exits}, última {last_reason}. Primeros mensajes del kernel por la consola serial:\n{excerpt}"
                     );
                 } else {
                     guest_result = format!(
