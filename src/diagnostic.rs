@@ -235,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.1.8 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.1.9 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -644,9 +644,12 @@ pub fn test_engine() -> String {
                     if last_reason == 8 {
                         // HLT: inyectamos la interrupción del temporizador
                         // (IRQ0, vector 0x30) para despertar al kernel.
-                        let mut control = [0u8; 16];
-                        control[12..16].copy_from_slice(&0x30u32.to_ne_bytes());
-                        let _ = request_interrupt(partition, control.as_ptr(), 16);
+                        for vector in [0x30u32, 0x34] {
+                            let mut control = [0u8; 16];
+                            control[12..16].copy_from_slice(&vector.to_ne_bytes());
+                            let _ =
+                                request_interrupt(partition, control.as_ptr(), 16);
+                        }
                         std::thread::sleep(std::time::Duration::from_millis(1));
                         continue;
                     }
