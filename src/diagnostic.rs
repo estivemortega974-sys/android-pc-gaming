@@ -235,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.0.8 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.0.9 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -466,17 +466,30 @@ pub fn test_engine() -> String {
             FreeLibrary(module);
             return format!("WHPX rechazó mapear la memoria invitada (error {hr:#010x}).");
         }
-        // Primer código invitado, en modo real de 16 bits. Escribe
-        // "TURRON" por el puerto serial 0x3F8 (como hará el kernel
-        // Linux con su consola) y se detiene con HLT:
+        // Código invitado en modo largo de 64 bits, como correrá el
+        // kernel. Escribe "TURRON64" por el puerto serial 0x3F8:
         //   mov dx, 0x3F8
         //   mov al, 'T' / out dx, al   (x cada letra)
         //   hlt
-        let mut code: Vec<u8> = vec![0xBA, 0xF8, 0x03];
-        for letter in b"TURRON" {
+        let mut code: Vec<u8> = vec![0x66, 0xBA, 0xF8, 0x03];
+        for letter in b"TURRON64" {
             code.extend_from_slice(&[0xB0, *letter, 0xEE]);
         }
         code.push(0xF4);
+        // Tablas de páginas identidad para los 256 MB: PML4 en
+        // 0x10000, PDPT en 0x11000 y PD en 0x12000 con páginas de
+        // 2 MB (presente + escribible + página grande = 0x83).
+        let write_u64 = |offset: usize, value: u64| {
+            std::ptr::write_unaligned(
+                (guest_memory as *mut u8).add(offset) as *mut u64,
+                value,
+            );
+        };
+        write_u64(0x10000, 0x11003);
+        write_u64(0x11000, 0x12003);
+        for index in 0..128u64 {
+            write_u64(0x12000 + (index as usize) * 8, (index << 21) | 0x83);
+        }
         std::ptr::copy_nonoverlapping(
             code.as_ptr(),
             (guest_memory as *mut u8).add(0x1000),
@@ -491,24 +504,29 @@ pub fn test_engine() -> String {
         }
         let mut guest_result = String::new();
         if created == 2 {
-            // Registros: Cr0, Cr3, Cr4, Efer, Cs, Ds, Ss, Rip, Rflags.
-            let names: [u32; 9] = [
-                0x1c, 0x1e, 0x1f, 0x2001, 0x13, 0x15, 0x14, 0x10, 0x11,
+            // Registros: Cr0, Cr3, Cr4, Efer, Cs, Ds, Ss, Rip,
+            // Rflags, Rsp. Modo largo: PE+PG, PAE, EFER.LME.
+            let names: [u32; 10] = [
+                0x1c, 0x1e, 0x1f, 0x2001, 0x13, 0x15, 0x14, 0x10, 0x11, 0x04,
             ];
-            let mut values = [[0u8; 16]; 9];
-            values[0][0..8].copy_from_slice(&0x20u64.to_ne_bytes()); // Cr0: modo real
+            let mut values = [[0u8; 16]; 10];
+            values[0][0..8].copy_from_slice(&0x8000_0011u64.to_ne_bytes()); // Cr0
+            values[1][0..8].copy_from_slice(&0x10000u64.to_ne_bytes()); // Cr3 PML4
+            values[2][0..8].copy_from_slice(&0x20u64.to_ne_bytes()); // Cr4 PAE
+            values[3][0..8].copy_from_slice(&0x100u64.to_ne_bytes()); // Efer LME
             // Segmento: base u64, límite u32, selector u16, atributos u16.
             let segment = |attributes: u16| {
                 let mut value = [0u8; 16];
-                value[8..12].copy_from_slice(&0xFFFFu32.to_ne_bytes());
+                value[8..12].copy_from_slice(&0xFFFF_FFFFu32.to_ne_bytes());
                 value[14..16].copy_from_slice(&attributes.to_ne_bytes());
                 value
             };
-            values[4] = segment(0x009B); // Cs ejecutable/legible
-            values[5] = segment(0x0093); // Ds legible/escribible
-            values[6] = segment(0x0093); // Ss legible/escribible
+            values[4] = segment(0xA09B); // Cs 64 bits ejecutable/legible
+            values[5] = segment(0xC093); // Ds legible/escribible
+            values[6] = segment(0xC093); // Ss legible/escribible
             values[7][0..8].copy_from_slice(&0x1000u64.to_ne_bytes()); // Rip
             values[8][0..8].copy_from_slice(&0x2u64.to_ne_bytes()); // Rflags
+            values[9][0..8].copy_from_slice(&0x80000u64.to_ne_bytes()); // Rsp
             let hr = set_registers(
                 partition,
                 0,
@@ -570,8 +588,8 @@ pub fn test_engine() -> String {
                         break;
                     }
                 }
-                if run_error == 0 && serial == "TURRON" && last_reason == 8 {
-                    guest_result = "¡Consola serial viva! El invitado escribió «TURRON» por el puerto 0x3F8 y el motor lo capturó letra a letra, igual que capturará los mensajes del kernel.".into();
+                if run_error == 0 && serial == "TURRON64" && last_reason == 8 {
+                    guest_result = "¡Modo largo de 64 bits vivo! El invitado corrió con tablas de páginas propias, escribió «TURRON64» por la consola serial y se detuvo limpio. Es el mismo modo en que correrá el kernel de Android.".into();
                 } else {
                     guest_result = format!(
                         "La consola serial capturó «{serial}» (error {run_error:#010x}, última salida {last_reason})."
