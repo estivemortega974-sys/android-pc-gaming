@@ -4,7 +4,9 @@
 - [x] Base limpia y política de licencias.
 - [x] Perfil inicial de controles de Free Fire.
 - [x] Diagnóstico `.exe` v0.0.1 construido para Windows x64.
-- [ ] Diagnóstico probado en Windows 10 22H2 y Windows 11 reales.
+- [x] Diagnóstico probado en el Windows 10 22H2 real del dueño (Celeron N4020, 3,8 GB RAM, UHD 600).
+- [x] v0.0.2: perfil Esencial para PC de 4 GB; la RAM corta ya no bloquea, recomienda 720p/30 FPS.
+- [ ] Diagnóstico probado en Windows 11 real.
 
 ## v0.1 — Motor mínimo
 - [ ] Supervisor WHPX propio.

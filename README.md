@@ -8,7 +8,7 @@ Ruta limpia: construir nuestra base aunque tarde más. No bifurcamos RustEmuDroi
 
 ## Estado real
 
-**v0.0.1 — Diagnóstico Windows 10+ construido** (`dist/Android-PC-Gaming-v0.0.1.exe`). Todavía no incluye Android ni está probado en un Windows real. Esta primera pieza comprueba si un PC puede entrar al proyecto: Windows/build/edición, CPU, virtualización, WHPX, RAM, GPU/controlador y disco. Exporta un informe en español sin telemetría.
+**v0.0.2 — Diagnóstico Windows 10+ con perfil Esencial** (`dist/Android-PC-Gaming-v0.0.2.exe`). Todavía no incluye Android. Comprueba Windows/build/edición, CPU, virtualización, WHPX, RAM, GPU/controlador y disco; un PC de 4 GB ya no queda bloqueado, entra en perfil Esencial 720p/30 FPS. Exporta un informe en español sin telemetría.
 
 No se presenta como emulador terminado ni como Android funcionando. Es la primera piedra verificable.
 
@@ -34,6 +34,6 @@ Detalle en `PLAN.md` y `docs/ARQUITECTURA.md`.
 ## Descarga y página del proyecto
 
 - Repositorio público: https://github.com/estivemortega974-sys/android-pc-gaming
-- Diagnóstico v0.0.1: https://github.com/estivemortega974-sys/android-pc-gaming/releases/download/v0.0.1/Android-PC-Gaming-v0.0.1.exe
+- Diagnóstico v0.0.2: https://github.com/estivemortega974-sys/android-pc-gaming/releases/download/v0.0.2/Android-PC-Gaming-v0.0.2.exe
 - Página escondida del laboratorio: https://modelchat.onrender.com/laboratorio/android-pc-gaming
-- SHA-256 del `.exe`: `7737843ac1435a5cfb396822ba96ae0112644341e33b21a6a521057ed94bf08a`
+- SHA-256 del `.exe`: `d8fadc0899cc7f268716c52dcb5e5a0fe732286ddcbb1065940b21cb445d99b4`

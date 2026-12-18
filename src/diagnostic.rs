@@ -65,6 +65,56 @@ pub fn windows_support(build: u32) -> (Status, &'static str) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PerformanceProfile {
+    pub name: &'static str,
+    pub guest_ram_mb: u32,
+    pub vcpus: u32,
+    pub width: u32,
+    pub height: u32,
+    pub target_fps: u32,
+    pub graphics: &'static str,
+}
+
+pub fn recommended_profile(info: &PcInfo) -> PerformanceProfile {
+    let ram = info.ram_gb.unwrap_or(0.0);
+    let cores = info.cores.unwrap_or(0);
+    if ram >= 16.0 && cores >= 4 {
+        PerformanceProfile {
+            name: "Potente",
+            guest_ram_mb: 6144,
+            vcpus: cores.min(6),
+            width: 1920,
+            height: 1080,
+            target_fps: 60,
+            graphics: "alta según el juego",
+        }
+    } else if ram >= 8.0 && cores >= 4 {
+        PerformanceProfile {
+            name: "Equilibrado",
+            guest_ram_mb: 4096,
+            vcpus: 4,
+            width: 1600,
+            height: 900,
+            target_fps: 60,
+            graphics: "media",
+        }
+    } else {
+        // Perfil del PC de referencia: 4 GB de RAM y CPU de 2 núcleos.
+        // Android recibe 1,5 GB para dejar aire a Windows; la meta inicial
+        // es 720p/30 FPS con gráficos suaves, no 1080p/60.
+        PerformanceProfile {
+            name: "Esencial",
+            guest_ram_mb: 1536,
+            vcpus: 2,
+            width: 1280,
+            height: 720,
+            target_fps: 30,
+            graphics: "suave",
+        }
+    }
+}
+
 pub fn evaluate(info: &PcInfo) -> Vec<Check> {
     let mut checks = Vec::new();
 
@@ -111,10 +161,32 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
     });
 
     let ram = info.ram_gb.unwrap_or(0.0);
+    let profile = recommended_profile(info);
     checks.push(Check {
         name: "Memoria RAM",
-        status: if ram >= 16.0 { Status::Ok } else if ram >= 8.0 { Status::Warn } else if ram > 0.0 { Status::Fail } else { Status::Unknown },
-        detail: if ram > 0.0 { format!("{ram:.1} GB. Mínimo 8 GB; recomendado 16 GB para gaming.") } else { "No se pudo leer la RAM.".into() },
+        status: if ram >= 16.0 {
+            Status::Ok
+        } else if ram >= 3.5 {
+            Status::Warn
+        } else if ram > 0.0 {
+            Status::Fail
+        } else {
+            Status::Unknown
+        },
+        detail: if ram > 0.0 {
+            format!(
+                "{ram:.1} GB. Perfil {}: Android usará {} MB, {} vCPU, {}x{} a {} FPS objetivo y gráficos {}.",
+                profile.name,
+                profile.guest_ram_mb,
+                profile.vcpus,
+                profile.width,
+                profile.height,
+                profile.target_fps,
+                profile.graphics
+            )
+        } else {
+            "No se pudo leer la RAM.".into()
+        },
     });
 
     let cores = info.cores.unwrap_or(0);
@@ -150,7 +222,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.0.1 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.0.2 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -162,7 +234,18 @@ pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     out.push_str(&format!("CPU: {}\n", info.cpu.clone().unwrap_or_else(|| "desconocida".into())));
     out.push_str(&format!("RAM: {:.1} GB\n", info.ram_gb.unwrap_or(0.0)));
     out.push_str(&format!("GPU: {}\n", info.gpu.clone().unwrap_or_else(|| "desconocida".into())));
-    out.push_str(&format!("Disco libre C:: {:.1} GB\n\n", info.disk_free_gb.unwrap_or(0.0)));
+    out.push_str(&format!("Disco libre C:: {:.1} GB\n", info.disk_free_gb.unwrap_or(0.0)));
+    let profile = recommended_profile(info);
+    out.push_str(&format!(
+        "Perfil recomendado: {} · Android {} MB RAM · {} vCPU · {}x{} · {} FPS objetivo · gráficos {}\n\n",
+        profile.name,
+        profile.guest_ram_mb,
+        profile.vcpus,
+        profile.width,
+        profile.height,
+        profile.target_fps,
+        profile.graphics
+    ));
     for check in checks {
         out.push_str(&format!("[{}] {} — {}\n", check.status.label(), check.name, check.detail));
     }
@@ -238,6 +321,24 @@ mod tests {
     #[test]
     fn windows_11_is_supported() {
         assert_eq!(windows_support(22631).0, Status::Ok);
+    }
+
+    #[test]
+    fn four_gb_dual_core_uses_essential_profile_not_block() {
+        let info = PcInfo {
+            ram_gb: Some(3.8),
+            cores: Some(2),
+            ..Default::default()
+        };
+        let profile = recommended_profile(&info);
+        assert_eq!(profile.name, "Esencial");
+        assert_eq!(profile.guest_ram_mb, 1536);
+        assert_eq!(profile.target_fps, 30);
+        let ram_check = evaluate(&info)
+            .into_iter()
+            .find(|check| check.name == "Memoria RAM")
+            .unwrap();
+        assert_eq!(ram_check.status, Status::Warn);
     }
 
     #[test]
