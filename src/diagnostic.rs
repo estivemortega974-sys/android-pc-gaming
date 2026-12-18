@@ -235,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.1.2 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.1.3 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -586,6 +586,12 @@ pub fn test_engine() -> String {
                 let mut exits = 0u32;
                 let mut port_counts: std::collections::HashMap<u16, u32> =
                     std::collections::HashMap::new();
+                let mut pit_reload: u16 = 0xFFFF;
+                let mut pit_low: u8 = 0;
+                let mut pit_write_high = false;
+                let mut pit_read_high = false;
+                let mut pit_start = std::time::Instant::now();
+                let mut port61: u8 = 0;
                 let mut first_rip = 0u64;
                 let mut last_rip = 0u64;
                 // Vigilante: si el kernel se queda sin salir (esperando
@@ -602,7 +608,7 @@ pub fn test_engine() -> String {
                         }
                     });
                 }
-                for _ in 0..100_000 {
+                for _ in 0..3_000_000 {
                     let mut exit_context = [0u8; 512];
                     let hr = run_vp(
                         partition,
@@ -650,10 +656,48 @@ pub fn test_engine() -> String {
                             if port == 0x3F8 && serial.len() < 30_000 {
                                 serial.push((rax & 0xFF) as u8 as char);
                             }
+                            match port {
+                                0x43 => {
+                                    pit_write_high = false;
+                                    pit_read_high = false;
+                                }
+                                0x42 => {
+                                    if pit_write_high {
+                                        pit_reload =
+                                            ((rax as u8 as u16) << 8) | pit_low as u16;
+                                        pit_start = std::time::Instant::now();
+                                        pit_write_high = false;
+                                    } else {
+                                        pit_low = rax as u8;
+                                        pit_write_high = true;
+                                    }
+                                }
+                                0x61 => port61 = rax as u8,
+                                _ => {}
+                            }
                         } else {
+                            let pit_count = {
+                                let ticks = (pit_start.elapsed().as_nanos() as u64)
+                                    .saturating_mul(1_193_182)
+                                    / 1_000_000_000;
+                                (pit_reload as u64).wrapping_sub(ticks) as u16
+                            };
                             let value: u64 = match port {
                                 0x3FD => 0x60, // LSR: transmisor listo
                                 0x3F8..=0x3FE => 0,
+                                0x42 => {
+                                    let byte = if pit_read_high {
+                                        (pit_count >> 8) as u8
+                                    } else {
+                                        pit_count as u8
+                                    };
+                                    pit_read_high = !pit_read_high;
+                                    byte as u64
+                                }
+                                0x61 => {
+                                    let out = if pit_count == 0 { 0x20 } else { 0 };
+                                    (port61 & 0x0F) as u64 | out
+                                }
                                 _ => 0xFF,
                             };
                             values[1][0..8].copy_from_slice(&value.to_ne_bytes());
