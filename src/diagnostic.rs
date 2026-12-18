@@ -235,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.1.7 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.1.8 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -387,6 +387,8 @@ pub fn test_engine() -> String {
         unsafe extern "system" fn(Handle, u32, *const u32, u32, *const u8) -> i32;
     type RunVp = unsafe extern "system" fn(Handle, u32, *mut u8, u32) -> i32;
     type CancelVp = unsafe extern "system" fn(Handle, u32) -> i32;
+    type RequestInterrupt =
+        unsafe extern "system" fn(Handle, *const u8, u32) -> i32;
     extern "system" {
         fn LoadLibraryW(name: *const u16) -> Handle;
         fn GetProcAddress(module: Handle, name: *const c_char) -> *mut c_void;
@@ -422,6 +424,8 @@ pub fn test_engine() -> String {
             proc!(c"WHvSetVirtualProcessorRegisters", SetRegisters);
         let run_vp: RunVp = proc!(c"WHvRunVirtualProcessor", RunVp);
         let cancel_vp: CancelVp = proc!(c"WHvCancelRunVirtualProcessor", CancelVp);
+        let request_interrupt: RequestInterrupt =
+            proc!(c"WHvRequestInterrupt", RequestInterrupt);
 
         let mut partition: Handle = std::ptr::null_mut();
         let hr = create_partition(&mut partition);
@@ -638,7 +642,11 @@ pub fn test_engine() -> String {
                     last_reason =
                         u32::from_ne_bytes(exit_context[0..4].try_into().unwrap());
                     if last_reason == 8 {
-                        // HLT: el kernel espera una interrupción; no es el fin.
+                        // HLT: inyectamos la interrupción del temporizador
+                        // (IRQ0, vector 0x30) para despertar al kernel.
+                        let mut control = [0u8; 16];
+                        control[12..16].copy_from_slice(&0x30u32.to_ne_bytes());
+                        let _ = request_interrupt(partition, control.as_ptr(), 16);
                         std::thread::sleep(std::time::Duration::from_millis(1));
                         continue;
                     }
