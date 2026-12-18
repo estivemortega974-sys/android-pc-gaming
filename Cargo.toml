@@ -1,6 +1,6 @@
 [package]
 name = "android-pc-gaming"
-version = "0.0.3"
+version = "0.0.4"
 edition = "2021"
 description = "Base limpia para Android 17 gaming como aplicación de Windows 10+"
 license = "Apache-2.0"

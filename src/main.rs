@@ -36,6 +36,38 @@ impl App {
         }
     }
 
+    fn enable_whpx(&mut self) {
+        // Pide permiso de administrador (UAC) y activa las dos
+        // características que necesita el motor. No reinicia solo:
+        // el usuario decide cuándo reiniciar.
+        let script = "$ErrorActionPreference='Continue'\r\n\
+Enable-WindowsOptionalFeature -Online -FeatureName HypervisorPlatform -All -NoRestart\r\n\
+Enable-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform -All -NoRestart\r\n\
+Write-Host ''\r\n\
+Write-Host 'Listo. Cierra esta ventana, reinicia el PC y vuelve a analizar.' -ForegroundColor Green\r\n\
+Read-Host 'Pulsa Enter para cerrar'\r\n";
+        let path = std::env::temp_dir().join("android-pc-gaming-activar-whpx.ps1");
+        if let Err(error) = std::fs::write(&path, script) {
+            self.message = format!("No se pudo preparar la activación: {error}");
+            return;
+        }
+        let command = format!(
+            "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File \"{}\"'",
+            path.display()
+        );
+        match std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &command])
+            .spawn()
+        {
+            Ok(_) => {
+                self.message =
+                    "Acepta el permiso de administrador, espera a que termine, reinicia el PC y vuelve a analizar."
+                        .into()
+            }
+            Err(error) => self.message = format!("No se pudo abrir la activación: {error}"),
+        }
+    }
+
     fn export(&mut self) {
         let Some(info) = &self.info else {
             self.message = "Primero analiza el PC.".into();
@@ -61,7 +93,7 @@ impl eframe::App for App {
             ui.add_space(10.0);
             ui.heading("Android PC Gaming");
             ui.label("Android 17 como aplicación de Windows · desde Windows 10 en adelante");
-            ui.label("v0.0.3 · Base limpia · Diagnóstico del PC");
+            ui.label("v0.0.4 · Base limpia · Diagnóstico del PC");
             ui.add_space(8.0);
             ui.colored_label(
                 egui::Color32::from_rgb(255, 193, 7),
@@ -71,6 +103,9 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 if ui.button("Analizar mi PC").clicked() {
                     self.analyze();
+                }
+                if ui.button("Activar WHPX").clicked() {
+                    self.enable_whpx();
                 }
                 if ui.button("Guardar informe").clicked() {
                     self.export();
