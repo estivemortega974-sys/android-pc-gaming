@@ -235,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.1.9 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.2.0 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -529,7 +529,7 @@ pub fn test_engine() -> String {
             std::ptr::write_unaligned(guest.add(base + 8) as *mut u64, *size);
             write_u32(base + 16, *kind);
         }
-        let cmdline = b"console=ttyS0 earlyprintk=serial,0x3f8,115200 loglevel=7 panic=1 nokaslr noapic nolapic acpi=off pci=off lpj=2000000 tsc=reliable clocksource=jiffies no_timer_check rdinit=/init\0";
+        let cmdline = b"console=ttyS0 earlyprintk=serial,0x3f8,115200 loglevel=7 panic=1 nokaslr lapic acpi=off pci=off lpj=2000000 tsc=reliable clocksource=jiffies no_timer_check rdinit=/init\0";
         std::ptr::copy_nonoverlapping(cmdline.as_ptr(), guest.add(0x2_0000), cmdline.len());
         // Tablas de páginas identidad para los 256 MB: PML4 en
         // 0x10000, PDPT en 0x11000 y PD en 0x12000 con páginas de
