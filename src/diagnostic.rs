@@ -235,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.0.9 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.1.0 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -466,16 +466,56 @@ pub fn test_engine() -> String {
             FreeLibrary(module);
             return format!("WHPX rechazó mapear la memoria invitada (error {hr:#010x}).");
         }
-        // Código invitado en modo largo de 64 bits, como correrá el
-        // kernel. Escribe "TURRON64" por el puerto serial 0x3F8:
-        //   mov dx, 0x3F8
-        //   mov al, 'T' / out dx, al   (x cada letra)
-        //   hlt
-        let mut code: Vec<u8> = vec![0x66, 0xBA, 0xF8, 0x03];
-        for letter in b"TURRON64" {
-            code.extend_from_slice(&[0xB0, *letter, 0xEE]);
+        // Kernel Linux real (Alpine LTS 6.12, bzImage) incrustado:
+        // se carga su parte protegida en 16 MB y se entra por la
+        // entrada de 64 bits (+0x200) con RSI apuntando a boot_params,
+        // según el protocolo de arranque x86 de Linux.
+        const KERNEL: &[u8] = include_bytes!("../kernel/vmlinuz-lts");
+        const KERNEL_ADDR: usize = 0x100_0000;
+        const BOOT_PARAMS: usize = 0x7_0000;
+        let setup_sects = if KERNEL[0x1F1] == 0 { 4 } else { KERNEL[0x1F1] } as usize;
+        let protected_offset = (setup_sects + 1) * 512;
+        std::ptr::copy_nonoverlapping(
+            KERNEL.as_ptr().add(protected_offset),
+            (guest_memory as *mut u8).add(KERNEL_ADDR),
+            KERNEL.len() - protected_offset,
+        );
+        // boot_params: cabecera setup del bzImage + campos del cargador.
+        std::ptr::copy_nonoverlapping(
+            KERNEL.as_ptr().add(0x1F1),
+            (guest_memory as *mut u8).add(BOOT_PARAMS + 0x1F1),
+            0x290 - 0x1F1,
+        );
+        let guest = guest_memory as *mut u8;
+        let write_u8 = |offset: usize, value: u8| std::ptr::write(guest.add(offset), value);
+        let write_u16 = |offset: usize, value: u16| {
+            std::ptr::write_unaligned(guest.add(offset) as *mut u16, value)
+        };
+        let write_u32 = |offset: usize, value: u32| {
+            std::ptr::write_unaligned(guest.add(offset) as *mut u32, value)
+        };
+        write_u8(BOOT_PARAMS + 0x210, 0xFF); // type_of_loader
+        write_u8(BOOT_PARAMS + 0x211, KERNEL[0x211] | 0x01); // LOADED_HIGH
+        write_u16(BOOT_PARAMS + 0x224, 0xDE00); // heap_end_ptr
+        write_u32(BOOT_PARAMS + 0x228, 0x2_0000); // cmd_line_ptr
+        write_u32(BOOT_PARAMS + 0x214, KERNEL_ADDR as u32); // code32_start
+        write_u16(BOOT_PARAMS + 0x1FA, 0xFFFF); // vid_mode normal
+        write_u32(BOOT_PARAMS + 0x1E0, 261_120); // alt_mem_k (255 MB)
+        // Mapa e820: RAM baja, hueco reservado y RAM alta hasta 256 MB.
+        write_u8(BOOT_PARAMS + 0x1E8, 3);
+        let e820 = [
+            (0u64, 0x9FC00u64, 1u32),
+            (0x9FC00, 0x60400, 2),
+            (0x10_0000, 255 * 1024 * 1024, 1),
+        ];
+        for (index, (addr, size, kind)) in e820.iter().enumerate() {
+            let base = BOOT_PARAMS + 0x2D0 + index * 20;
+            std::ptr::write_unaligned(guest.add(base) as *mut u64, *addr);
+            std::ptr::write_unaligned(guest.add(base + 8) as *mut u64, *size);
+            write_u32(base + 16, *kind);
         }
-        code.push(0xF4);
+        let cmdline = b"console=ttyS0 earlyprintk=serial,0x3f8,115200 loglevel=7 panic=1 nokaslr noapic nolapic acpi=off pci=off\0";
+        std::ptr::copy_nonoverlapping(cmdline.as_ptr(), guest.add(0x2_0000), cmdline.len());
         // Tablas de páginas identidad para los 256 MB: PML4 en
         // 0x10000, PDPT en 0x11000 y PD en 0x12000 con páginas de
         // 2 MB (presente + escribible + página grande = 0x83).
@@ -490,12 +530,6 @@ pub fn test_engine() -> String {
         for index in 0..128u64 {
             write_u64(0x12000 + (index as usize) * 8, (index << 21) | 0x83);
         }
-        std::ptr::copy_nonoverlapping(
-            code.as_ptr(),
-            (guest_memory as *mut u8).add(0x1000),
-            code.len(),
-        );
-        std::ptr::write((guest_memory as *mut u8).add(0x2000), 0);
         let mut created = 0;
         for index in 0..2u32 {
             if create_vp(partition, index, 0) == 0 {
@@ -505,11 +539,12 @@ pub fn test_engine() -> String {
         let mut guest_result = String::new();
         if created == 2 {
             // Registros: Cr0, Cr3, Cr4, Efer, Cs, Ds, Ss, Rip,
-            // Rflags, Rsp. Modo largo: PE+PG, PAE, EFER.LME.
-            let names: [u32; 10] = [
+            // Rflags, Rsp, Rsi. Modo largo: PE+PG, PAE, EFER.LME.
+            let names: [u32; 11] = [
                 0x1c, 0x1e, 0x1f, 0x2001, 0x13, 0x15, 0x14, 0x10, 0x11, 0x04,
+                0x06,
             ];
-            let mut values = [[0u8; 16]; 10];
+            let mut values = [[0u8; 16]; 11];
             values[0][0..8].copy_from_slice(&0x8000_0011u64.to_ne_bytes()); // Cr0
             values[1][0..8].copy_from_slice(&0x10000u64.to_ne_bytes()); // Cr3 PML4
             values[2][0..8].copy_from_slice(&0x20u64.to_ne_bytes()); // Cr4 PAE
@@ -524,9 +559,12 @@ pub fn test_engine() -> String {
             values[4] = segment(0xA09B); // Cs 64 bits ejecutable/legible
             values[5] = segment(0xC093); // Ds legible/escribible
             values[6] = segment(0xC093); // Ss legible/escribible
-            values[7][0..8].copy_from_slice(&0x1000u64.to_ne_bytes()); // Rip
+            values[7][0..8]
+                .copy_from_slice(&((KERNEL_ADDR + 0x200) as u64).to_ne_bytes()); // Rip
             values[8][0..8].copy_from_slice(&0x2u64.to_ne_bytes()); // Rflags
-            values[9][0..8].copy_from_slice(&0x80000u64.to_ne_bytes()); // Rsp
+            values[9][0..8].copy_from_slice(&0x7C000u64.to_ne_bytes()); // Rsp
+            values[10][0..8]
+                .copy_from_slice(&(BOOT_PARAMS as u64).to_ne_bytes()); // Rsi
             let hr = set_registers(
                 partition,
                 0,
@@ -537,13 +575,14 @@ pub fn test_engine() -> String {
             if hr != 0 {
                 guest_result = format!("WHPX rechazó el estado inicial de la vCPU (error {hr:#010x}).");
             } else {
-                // Bucle de salidas: el invitado escribe por el puerto
-                // serial 0x3F8 (salida 2) y el motor captura cada
-                // letra, avanza el Rip y lo reanuda hasta el HLT (8).
+                // Bucle de salidas del kernel: serial 0x3F8 capturado,
+                // lecturas de puertos respondidas (LSR listo), resto de
+                // salidas avanzando el Rip. Para en HLT, panic o límite.
                 let mut serial = String::new();
                 let mut last_reason = 0u32;
                 let mut run_error = 0i32;
-                for _ in 0..64 {
+                let mut exits = 0u32;
+                for _ in 0..400_000 {
                     let mut exit_context = [0u8; 512];
                     let hr = run_vp(
                         partition,
@@ -555,44 +594,67 @@ pub fn test_engine() -> String {
                         run_error = hr;
                         break;
                     }
+                    exits += 1;
                     last_reason =
                         u32::from_ne_bytes(exit_context[0..4].try_into().unwrap());
                     if last_reason == 8 {
-                        break; // HLT
-                    }
-                    if last_reason != 2 {
-                        break;
-                    }
-                    let port =
-                        u16::from_ne_bytes(exit_context[72..74].try_into().unwrap());
-                    let rax =
-                        u64::from_ne_bytes(exit_context[80..88].try_into().unwrap());
-                    if port == 0x3F8 {
-                        serial.push((rax & 0xFF) as u8 as char);
+                        break; // HLT: kernel en reposo o detenido
                     }
                     let rip =
                         u64::from_ne_bytes(exit_context[32..40].try_into().unwrap());
                     let instruction_length = (exit_context[10] & 0x0F) as u64;
-                    let mut rip_value = [0u8; 16];
-                    rip_value[0..8]
+                    let mut names = [0x10u32, 0x00];
+                    let mut values = [[0u8; 16]; 2];
+                    values[0][0..8]
                         .copy_from_slice(&(rip + instruction_length).to_ne_bytes());
-                    let rip_name = [0x10u32];
+                    let mut count = 1u32;
+                    if last_reason == 2 {
+                        let access =
+                            u32::from_ne_bytes(exit_context[68..72].try_into().unwrap());
+                        let port =
+                            u16::from_ne_bytes(exit_context[72..74].try_into().unwrap());
+                        let rax =
+                            u64::from_ne_bytes(exit_context[80..88].try_into().unwrap());
+                        if access & 1 == 1 {
+                            if port == 0x3F8 && serial.len() < 30_000 {
+                                serial.push((rax & 0xFF) as u8 as char);
+                            }
+                        } else {
+                            let value: u64 = match port {
+                                0x3FD => 0x60, // LSR: transmisor listo
+                                0x3F8..=0x3FE => 0,
+                                _ => 0xFF,
+                            };
+                            values[1][0..8].copy_from_slice(&value.to_ne_bytes());
+                            count = 2;
+                        }
+                    }
                     if set_registers(
                         partition,
                         0,
-                        rip_name.as_ptr(),
-                        1,
-                        rip_value.as_ptr(),
+                        names.as_ptr(),
+                        count,
+                        values.as_ptr() as *const u8,
                     ) != 0
                     {
                         break;
                     }
+                    if serial.contains("Kernel panic") || serial.len() >= 30_000 {
+                        break;
+                    }
                 }
-                if run_error == 0 && serial == "TURRON64" && last_reason == 8 {
-                    guest_result = "¡Modo largo de 64 bits vivo! El invitado corrió con tablas de páginas propias, escribió «TURRON64» por la consola serial y se detuvo limpio. Es el mismo modo en que correrá el kernel de Android.".into();
+                let excerpt: String = serial
+                    .chars()
+                    .filter(|c| *c == '\n' || !c.is_control())
+                    .take(900)
+                    .collect();
+                if serial.contains("Linux version") {
+                    guest_result = format!(
+                        "¡KERNEL LINUX ARRANCADO en tu PC! Salidas del motor: {exits}, última {last_reason}. Primeros mensajes del kernel por la consola serial:\n{excerpt}"
+                    );
                 } else {
                     guest_result = format!(
-                        "La consola serial capturó «{serial}» (error {run_error:#010x}, última salida {last_reason})."
+                        "El kernel aún no habló por la consola (error {run_error:#010x}, salidas {exits}, última {last_reason}). Capturado:\n{excerpt}"
                     );
                 }
             }
@@ -605,7 +667,7 @@ pub fn test_engine() -> String {
         delete_partition(partition);
         FreeLibrary(module);
         if created == 2 {
-            format!("¡Motor ejecutando! WHPX creó la máquina virtual con 2 vCPU y 256 MB de RAM invitada real en tu PC. {guest_result} Siguiente paso: arrancar un kernel Linux/Android de verdad.")
+            format!("¡Motor ejecutando! WHPX creó la máquina virtual con 2 vCPU y 256 MB de RAM invitada real en tu PC. {guest_result} Siguiente paso: initramfs y dispositivos virtio hacia Android.")
         } else {
             format!("La partición arrancó, pero solo se crearon {created} de 2 vCPU.")
         }
