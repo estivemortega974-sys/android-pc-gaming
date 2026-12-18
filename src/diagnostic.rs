@@ -21,6 +21,8 @@ pub struct PcInfo {
     pub vmp_feature: Option<String>,
     pub hyperv_feature: Option<String>,
     pub whv_dll: Option<bool>,
+    #[serde(skip)]
+    pub whpx_probe: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -148,13 +150,24 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
     let whpx = info.whpx_feature.clone().unwrap_or_default();
     let whpx_on = whpx.eq_ignore_ascii_case("Enabled");
+    let probe = info.whpx_probe.clone().unwrap_or_default();
     checks.push(Check {
         name: "Windows Hypervisor Platform (WHPX)",
-        status: if whpx_on { Status::Ok } else if whpx.is_empty() { Status::Unknown } else { Status::Warn },
-        detail: if whpx_on {
+        status: if probe == "present" || whpx_on {
+            Status::Ok
+        } else if probe.starts_with("absent") || !whpx.is_empty() {
+            Status::Warn
+        } else {
+            Status::Unknown
+        },
+        detail: if probe == "present" {
+            "WHPX responde de verdad: WinHvPlatform.dll cargó y el hipervisor está presente.".into()
+        } else if probe.starts_with("absent") {
+            "WHPX no responde todavía. Activa «Windows Hypervisor Platform» en Características de Windows y reinicia.".into()
+        } else if whpx_on {
             "WHPX está activada.".into()
         } else if whpx.is_empty() {
-            "No se pudo confirmar sin permisos; se verificará al instalar el motor.".into()
+            "No se pudo confirmar; se verificará al instalar el motor.".into()
         } else {
             format!("Estado: {whpx}. Activa «Windows Hypervisor Platform» en Características de Windows y reinicia.")
         },
@@ -222,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.0.2 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.0.3 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -301,7 +314,53 @@ function FeatureState($name){ try { (Get-WindowsOptionalFeature -Online -Feature
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    serde_json::from_slice(&output.stdout).map_err(|e| format!("Informe no válido: {e}"))
+    let mut info: PcInfo =
+        serde_json::from_slice(&output.stdout).map_err(|e| format!("Informe no válido: {e}"))?;
+    info.whpx_probe = Some(probe_whpx());
+    Ok(info)
+}
+
+/// Sonda real de WHPX sin permisos de administrador: carga
+/// WinHvPlatform.dll y pregunta WHvCapabilityCodeHypervisorPresent (0),
+/// igual que hace el emulador de Android. Devuelve "present" o
+/// "absent:<motivo>".
+#[cfg(target_os = "windows")]
+fn probe_whpx() -> String {
+    use std::ffi::{c_char, c_void};
+    type HModule = *mut c_void;
+    type WhvGetCapability = unsafe extern "system" fn(u32, *mut c_void, u32, *mut u32) -> i32;
+    extern "system" {
+        fn LoadLibraryW(name: *const u16) -> HModule;
+        fn GetProcAddress(module: HModule, name: *const c_char) -> *mut c_void;
+        fn FreeLibrary(module: HModule) -> i32;
+    }
+    unsafe {
+        let dll: Vec<u16> = "WinHvPlatform.dll\0".encode_utf16().collect();
+        let module = LoadLibraryW(dll.as_ptr());
+        if module.is_null() {
+            return "absent:dll".into();
+        }
+        let proc = GetProcAddress(module, c"WHvGetCapability".as_ptr());
+        if proc.is_null() {
+            FreeLibrary(module);
+            return "absent:proc".into();
+        }
+        let get_capability: WhvGetCapability = std::mem::transmute(proc);
+        let mut present: i32 = 0;
+        let mut written: u32 = 0;
+        let hr = get_capability(
+            0,
+            &mut present as *mut i32 as *mut c_void,
+            4,
+            &mut written,
+        );
+        FreeLibrary(module);
+        if hr == 0 && present != 0 {
+            "present".into()
+        } else {
+            format!("absent:hr={hr:#010x},present={present}")
+        }
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
