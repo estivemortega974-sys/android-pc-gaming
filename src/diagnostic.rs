@@ -235,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.0.7 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.0.8 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -466,10 +466,17 @@ pub fn test_engine() -> String {
             FreeLibrary(module);
             return format!("WHPX rechazó mapear la memoria invitada (error {hr:#010x}).");
         }
-        // Primer código invitado, en modo real de 16 bits:
-        //   mov byte ptr [0x2000], 0x54   ; escribe 'T' en su RAM
-        //   hlt                           ; se detiene y sale al motor
-        let code: [u8; 6] = [0xC6, 0x06, 0x00, 0x20, 0x54, 0xF4];
+        // Primer código invitado, en modo real de 16 bits. Escribe
+        // "TURRON" por el puerto serial 0x3F8 (como hará el kernel
+        // Linux con su consola) y se detiene con HLT:
+        //   mov dx, 0x3F8
+        //   mov al, 'T' / out dx, al   (x cada letra)
+        //   hlt
+        let mut code: Vec<u8> = vec![0xBA, 0xF8, 0x03];
+        for letter in b"TURRON" {
+            code.extend_from_slice(&[0xB0, *letter, 0xEE]);
+        }
+        code.push(0xF4);
         std::ptr::copy_nonoverlapping(
             code.as_ptr(),
             (guest_memory as *mut u8).add(0x1000),
@@ -512,22 +519,62 @@ pub fn test_engine() -> String {
             if hr != 0 {
                 guest_result = format!("WHPX rechazó el estado inicial de la vCPU (error {hr:#010x}).");
             } else {
-                let mut exit_context = [0u8; 512];
-                let hr = run_vp(
-                    partition,
-                    0,
-                    exit_context.as_mut_ptr(),
-                    exit_context.len() as u32,
-                );
-                let reason = u32::from_ne_bytes(exit_context[0..4].try_into().unwrap());
-                let marker = std::ptr::read((guest_memory as *const u8).add(0x2000));
-                if hr == 0 && marker == 0x54 {
-                    guest_result = format!(
-                        "¡Primer código invitado ejecutado! La vCPU escribió la marca 'T' en su RAM y se detuvo con HLT (salida {reason})."
+                // Bucle de salidas: el invitado escribe por el puerto
+                // serial 0x3F8 (salida 2) y el motor captura cada
+                // letra, avanza el Rip y lo reanuda hasta el HLT (8).
+                let mut serial = String::new();
+                let mut last_reason = 0u32;
+                let mut run_error = 0i32;
+                for _ in 0..64 {
+                    let mut exit_context = [0u8; 512];
+                    let hr = run_vp(
+                        partition,
+                        0,
+                        exit_context.as_mut_ptr(),
+                        exit_context.len() as u32,
                     );
+                    if hr != 0 {
+                        run_error = hr;
+                        break;
+                    }
+                    last_reason =
+                        u32::from_ne_bytes(exit_context[0..4].try_into().unwrap());
+                    if last_reason == 8 {
+                        break; // HLT
+                    }
+                    if last_reason != 2 {
+                        break;
+                    }
+                    let port =
+                        u16::from_ne_bytes(exit_context[72..74].try_into().unwrap());
+                    let rax =
+                        u64::from_ne_bytes(exit_context[80..88].try_into().unwrap());
+                    if port == 0x3F8 {
+                        serial.push((rax & 0xFF) as u8 as char);
+                    }
+                    let rip =
+                        u64::from_ne_bytes(exit_context[32..40].try_into().unwrap());
+                    let instruction_length = (exit_context[10] & 0x0F) as u64;
+                    let mut rip_value = [0u8; 16];
+                    rip_value[0..8]
+                        .copy_from_slice(&(rip + instruction_length).to_ne_bytes());
+                    let rip_name = [0x10u32];
+                    if set_registers(
+                        partition,
+                        0,
+                        rip_name.as_ptr(),
+                        1,
+                        rip_value.as_ptr(),
+                    ) != 0
+                    {
+                        break;
+                    }
+                }
+                if run_error == 0 && serial == "TURRON" && last_reason == 8 {
+                    guest_result = "¡Consola serial viva! El invitado escribió «TURRON» por el puerto 0x3F8 y el motor lo capturó letra a letra, igual que capturará los mensajes del kernel.".into();
                 } else {
                     guest_result = format!(
-                        "La vCPU corrió pero no dejó la marca esperada (error {hr:#010x}, salida {reason}, marca {marker:#04x})."
+                        "La consola serial capturó «{serial}» (error {run_error:#010x}, última salida {last_reason})."
                     );
                 }
             }
