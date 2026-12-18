@@ -235,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.2.0 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.2.1 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -437,6 +437,16 @@ pub fn test_engine() -> String {
         // WHV_PARTITION_PROPERTY ocupa 16 bytes.
         let mut property = [0u8; 16];
         property[0..4].copy_from_slice(&2u32.to_ne_bytes());
+        // Emulación LAPIC de WHPX (código 4101, modo XApic=1): sin esto
+        // las interrupciones inyectadas no llegan al kernel.
+        let mut lapic = [0u8; 16];
+        lapic[0..4].copy_from_slice(&1u32.to_ne_bytes());
+        let _ = set_property(
+            partition,
+            4101,
+            lapic.as_ptr() as *const c_void,
+            lapic.len() as u32,
+        );
         let hr = set_property(
             partition,
             0x0000_1fff,
