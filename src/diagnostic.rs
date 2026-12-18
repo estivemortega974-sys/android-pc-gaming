@@ -235,7 +235,7 @@ pub fn evaluate(info: &PcInfo) -> Vec<Check> {
 
 pub fn report_text(info: &PcInfo, checks: &[Check]) -> String {
     let mut out = String::new();
-    out.push_str("Android PC Gaming v0.1.4 — Diagnóstico Windows 10+\n");
+    out.push_str("Android PC Gaming v0.1.5 — Diagnóstico Windows 10+\n");
     out.push_str("Base limpia. Todavía no incluye Android; comprueba si el PC puede entrar al proyecto.\n\n");
     out.push_str(&format!(
         "Windows: {} {} {} ({})\n",
@@ -633,7 +633,9 @@ pub fn test_engine() -> String {
                     last_reason =
                         u32::from_ne_bytes(exit_context[0..4].try_into().unwrap());
                     if last_reason == 8 {
-                        break; // HLT: kernel en reposo o detenido
+                        // HLT: el kernel espera una interrupción; no es el fin.
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        continue;
                     }
                     let rip =
                         u64::from_ne_bytes(exit_context[32..40].try_into().unwrap());
